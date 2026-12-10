@@ -31,6 +31,10 @@ jobs:
           NUVIO_SUPABASE_URL: https://roostertv-api.nolanslab.cc
           NUVIO_SUPABASE_ANON_KEY: ${{ vars.NUVIO_BACKEND_KEY }}
         run: |
+          @(
+            "NUVIO_SUPABASE_URL=$env:NUVIO_SUPABASE_URL"
+            "NUVIO_SUPABASE_ANON_KEY=$env:NUVIO_SUPABASE_ANON_KEY"
+          ) | Set-Content -Encoding utf8NoBOM -LiteralPath local.properties
           $version = '1.0.4078.44'
           nuget install Microsoft.Web.WebView2 -Version $version -OutputDirectory "$env:RUNNER_TEMP\nuget" -DirectDownload -NonInteractive
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

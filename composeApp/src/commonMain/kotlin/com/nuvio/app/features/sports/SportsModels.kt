@@ -6,6 +6,13 @@ import kotlinx.serialization.Serializable
  * One league in the Rooster TV sports set. The list matches the leagues the
  * Rooster TV edge feed serves, so the desktop app shows the same competitions.
  */
+internal enum class SportsViewMode {
+    MY_SPORTS,
+    ALL_EVENTS,
+    TABLES,
+    LEAGUE_NETWORKS,
+}
+
 internal data class SportsLeague(
     val id: String,
     val sport: String,
@@ -86,6 +93,9 @@ internal data class SportsGame(
 
     val hasTeams: Boolean get() = home != null && away != null
 
+    /** Stable key for a manual channel pick, across score updates. */
+    val matchKey: String get() = "${league.id}|$id"
+
     /** The two team names and the league, used to find the game in a TV guide. */
     val matchText: String
         get() = buildString {
@@ -114,6 +124,25 @@ internal data class SportsFollow(
     val abbr: String,
     val logo: String = "",
     val color: Long? = null,
+)
+
+/** A channel the user picked by hand for one game. */
+@Serializable
+internal data class SportsPick(
+    val gameKey: String,
+    val channelKey: String,
+    val channelName: String,
+    val playlistName: String,
+    val savedAtMs: Long = 0L,
+)
+
+/** Everything the Sports tab keeps on this computer. */
+@Serializable
+internal data class SportsPersistedState(
+    val follows: List<SportsFollow> = emptyList(),
+    val picks: List<SportsPick> = emptyList(),
+    /** Leagues the user removed from the league list. */
+    val hiddenLeagues: Set<String> = emptySet(),
 )
 
 /** Platform storage for the sports follows. Installed by the desktop entry point. */

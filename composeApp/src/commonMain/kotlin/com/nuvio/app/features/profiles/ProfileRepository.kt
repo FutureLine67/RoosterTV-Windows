@@ -19,7 +19,9 @@ import com.nuvio.app.features.home.HomeRepository
 import com.nuvio.app.core.ui.CardDepthStyleRepository
 import com.nuvio.app.core.ui.PosterCardStyleRepository
 import com.nuvio.app.features.library.LibraryRepository
+import com.nuvio.app.features.iptv.IptvRepository
 import com.nuvio.app.features.library.LibraryDisplaySettingsRepository
+import com.nuvio.app.features.sports.SportsRepository
 import com.nuvio.app.features.mdblist.MdbListSettingsRepository
 import com.nuvio.app.features.notifications.EpisodeReleaseNotificationsRepository
 import com.nuvio.app.features.p2p.P2pSettingsRepository
@@ -216,6 +218,9 @@ object ProfileRepository {
         CollectionMobileSettingsRepository.onProfileChanged()
         DownloadsRepository.onProfileChanged()
         ServerRepository.onProfileChanged()
+        // Load this profile's IPTV and Sports files before the settings sync records its push baseline.
+        IptvRepository.reloadForProfile()
+        SportsRepository.reloadForProfile()
         ProfileSettingsSync.onProfileChanged()
     }
 

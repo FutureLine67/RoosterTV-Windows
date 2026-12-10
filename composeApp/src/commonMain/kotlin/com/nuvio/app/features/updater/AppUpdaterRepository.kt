@@ -7,6 +7,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.updates_check_failed
 import nuvio.composeapp.generated.resources.updates_github_api_error
 import org.jetbrains.compose.resources.getString
 
@@ -27,6 +28,7 @@ internal data class GitHubAssetDto(
     @SerialName("browser_download_url") val browserDownloadUrl: String,
     val size: Long? = null,
     @SerialName("content_type") val contentType: String? = null,
+    val digest: String? = null,
 )
 
 internal class NoChannelReleaseException : IllegalStateException()
@@ -36,6 +38,7 @@ internal data class AppUpdateAssetCandidate(
     val downloadUrl: String,
     val size: Long? = null,
     val contentType: String? = null,
+    val sha256: String? = null,
 )
 
 internal fun selectBestUpdateAsset(
@@ -94,6 +97,13 @@ internal object AppUpdaterRepository {
         UpdateChannel.ALL_RELEASES -> "releases?per_page=20"
     }
 
+    private fun assetSha256(digest: String?): String? = digest
+        ?.trim()
+        ?.takeIf { it.startsWith("sha256:", ignoreCase = true) }
+        ?.substringAfter(':')
+        ?.lowercase()
+        ?.takeIf { it.matches(Regex("^[a-f0-9]{64}$")) }
+
     internal fun selectUpdate(
         responseBody: String,
         channel: UpdateChannel,
@@ -124,6 +134,7 @@ internal object AppUpdaterRepository {
                         downloadUrl = candidate.browserDownloadUrl,
                         size = candidate.size,
                         contentType = candidate.contentType,
+                        sha256 = assetSha256(candidate.digest),
                     )
                 },
                 selector = selector,
@@ -144,6 +155,7 @@ internal object AppUpdaterRepository {
                 assetName = asset.name,
                 assetUrl = asset.downloadUrl,
                 assetSizeBytes = asset.size,
+                assetSha256 = asset.sha256,
             )
         }
     }

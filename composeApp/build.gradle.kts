@@ -27,6 +27,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Properties
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
 abstract class GenerateRuntimeConfigsTask : DefaultTask() {
@@ -1240,6 +1241,8 @@ kotlin {
                 // libass - atlas-based subtitle rendering (from NuvioMedia/nuvio-libass)
                 implementation(files("libs/nuvio-libass-release.aar"))
                 implementation(libs.ktor.client.okhttp)
+                // Barcode on the device-link sign-in page.
+                implementation("com.google.zxing:core:3.5.3")
                 implementation(libs.sentry.android)
                 implementation(libs.androidx.media3.exoplayer.hls)
                 implementation(libs.androidx.media3.exoplayer.dash)
@@ -1282,6 +1285,8 @@ kotlin {
                 }
                 implementation(libs.kotlinx.coroutines.swing)
                 implementation(libs.ktor.client.cio)
+                // Barcode on the device-link sign-in page.
+                implementation("com.google.zxing:core:3.5.3")
                 implementation("com.squareup.okhttp3:okhttp:4.12.0")
                 implementation(libs.quickjs.kt)
                 implementation(libs.ksoup)
@@ -1548,10 +1553,34 @@ fun publishWindowsMsiOutput(release: Boolean) {
 
     if (sourceMsi.canonicalFile != finalMsi.canonicalFile) {
         sourceMsi.copyTo(finalMsi, overwrite = true)
+        enableWindowsMsiRepair(sourceMsi)
     }
+    enableWindowsMsiRepair(finalMsi)
 
     logger.lifecycle("Windows MSI artifact: ${finalMsi.absolutePath}")
     publishWindowsMsiArtifact(finalMsi)
+}
+
+fun enableWindowsMsiRepair(msi: File) {
+    if (!isWindowsHost) return
+    val script = rootProject.file("scripts/windows/enable-msi-repair.ps1")
+    check(script.isFile) { "Missing MSI repair script: ${script.absolutePath}" }
+    val process = ProcessBuilder(
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        script.absolutePath,
+        "-MsiPath",
+        msi.absolutePath,
+    ).redirectErrorStream(true).start()
+    val output = process.inputStream.bufferedReader().use { it.readText() }
+    if (!process.waitFor(60, TimeUnit.SECONDS)) {
+        process.destroyForcibly()
+        error("MSI repair patch timed out: $output")
+    }
+    check(process.exitValue() == 0) { "MSI repair patch failed: $output" }
 }
 
 fun publishWindowsMsiArtifact(msi: File) {

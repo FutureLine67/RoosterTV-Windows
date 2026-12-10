@@ -122,7 +122,10 @@ internal data class IptvProgramme(
 
 internal enum class IptvVodKind { MOVIE, SERIES }
 
-/** One movie or one series from an Xtream provider. */
+/** Where a movie or series came from. */
+internal enum class IptvVodSource { PROVIDER, VODSTACK }
+
+/** One movie or one series from an Xtream provider or from the account's VODStack add-on. */
 internal data class IptvVodItem(
     val playlistId: String,
     val playlistName: String,
@@ -137,8 +140,18 @@ internal data class IptvVodItem(
     val containerExtension: String = "mp4",
     /** M3U imports: the exact link taken from the playlist, used as-is. */
     val directUrl: String? = null,
+    /** VODStack titles have no provider stream id; they are played through the add-on. */
+    val source: IptvVodSource = IptvVodSource.PROVIDER,
+    /** VODStack: the add-on id of the title (an IMDb id or vodstack:<n>). */
+    val externalId: String = "",
+    val description: String? = null,
 ) {
-    val key: String get() = "${kind.name.lowercase()}|$playlistId|$id"
+    val key: String
+        get() = if (source == IptvVodSource.VODSTACK) {
+            "${kind.name.lowercase()}|$playlistId|$externalId"
+        } else {
+            "${kind.name.lowercase()}|$playlistId|$id"
+        }
 }
 
 internal data class IptvVodCategory(
@@ -147,6 +160,7 @@ internal data class IptvVodCategory(
     val kind: IptvVodKind,
     val playlistId: String,
     val playlistName: String,
+    val source: IptvVodSource = IptvVodSource.PROVIDER,
 )
 
 internal data class IptvEpisode(
@@ -155,6 +169,8 @@ internal data class IptvEpisode(
     val episode: Int,
     val title: String,
     val containerExtension: String,
+    /** VODStack: the add-on video id used to ask for the stream. */
+    val externalId: String = "",
 )
 
 internal data class IptvSeason(
@@ -172,6 +188,8 @@ internal data class IptvVodDetails(
     val releaseDate: String? = null,
     val duration: String? = null,
     val seasons: List<IptvSeason> = emptyList(),
+    /** A short line under the details when the source cannot list something (for example episodes). */
+    val note: String? = null,
 )
 
 /** Persistent IPTV setup. Only the user's sources and small preferences are stored. */

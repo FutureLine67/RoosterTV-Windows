@@ -17,13 +17,6 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-/** A channel from the user's own playlists that looks like it is showing a game. */
-internal data class SportsChannelHit(
-    val channel: IptvChannel,
-    val reason: String,
-    val strong: Boolean,
-)
-
 internal data class SportsUiState(
     val loaded: Boolean = false,
     val loading: Boolean = false,
@@ -31,21 +24,38 @@ internal data class SportsUiState(
     val day: String = "",
     val games: List<SportsGame> = emptyList(),
     val follows: List<SportsFollow> = emptyList(),
+    val picks: Map<String, SportsPick> = emptyMap(),
     val selectedLeagueId: String? = null,
     val selectedGameId: String? = null,
     val followFilter: String? = null,
+    val mode: SportsViewMode = SportsViewMode.ALL_EVENTS,
+    val selectedSport: String? = null,
+    val hiddenLeagues: Set<String> = emptySet(),
     val lastUpdatedMs: Long = 0L,
+    val matchVersion: Int = 0,
 ) {
-    val selectedGame: SportsGame? get() = games.firstOrNull { it.id == selectedGameId }
+    val selectedGame: SportsGame?
+        get() = games.firstOrNull { it.matchKey == selectedGameId || it.id == selectedGameId }
 
     val visibleGames: List<SportsGame>
         get() {
             var list = games
+            if (selectedSport != null) list = list.filter { it.league.sport == selectedSport }
+            if (hiddenLeagues.isNotEmpty()) list = list.filter { it.league.id !in hiddenLeagues }
             if (selectedLeagueId != null) list = list.filter { it.league.id == selectedLeagueId }
             if (followFilter != null) {
                 list = list.filter { game -> game.teams.any { it.key == followFilter } }
             }
+            if (mode == SportsViewMode.MY_SPORTS) {
+                val followed = follows.map { it.teamKey }.toSet()
+                list = list.filter { game -> game.teams.any { it.key in followed } }
+            }
             return list.sortedWith(compareBy({ it.state != "in" }, { it.startMs }))
+        }
+
+    val visibleLeagues: List<SportsLeague>
+        get() = sportsLeagues.filter { league ->
+            league.id !in hiddenLeagues && games.any { it.league.id == league.id }
         }
 
     fun followedLeagues(): List<SportsLeague> {
@@ -73,15 +83,80 @@ internal object SportsRepository {
 
     private var initialized = false
     private var loadJob: Job? = null
+    private var persisted = SportsPersistedState()
     private val cache = mutableMapOf<String, Pair<Long, List<SportsGame>>>()
+
+    /** The follows, channel picks and hidden leagues saved in the account. */
+    fun exportForSync(): String? {
+        if (!initialized) ensureLoaded()
+        val state = _state.value
+        return runCatching {
+            json.encodeToString(
+                SportsPersistedState(
+                    follows = state.follows,
+                    picks = state.picks.values.toList(),
+                    hiddenLeagues = state.hiddenLeagues,
+                ),
+            )
+        }.getOrNull()
+    }
+
+    /** Applies the copy pulled from the account. The account is authoritative for these lists. */
+    fun applyAccountSetup(payload: String) {
+        val restored = runCatching {
+            json.decodeFromString<SportsPersistedState>(payload)
+        }.getOrNull() ?: return
+        val current = _state.value
+        if (
+            current.follows == restored.follows &&
+            current.picks.values.toList() == restored.picks &&
+            current.hiddenLeagues == restored.hiddenLeagues
+        ) {
+            return
+        }
+        initialized = true
+        persisted = restored
+        _state.update { state ->
+            state.copy(
+                follows = restored.follows,
+                picks = restored.picks.associateBy { pick -> pick.gameKey },
+                hiddenLeagues = restored.hiddenLeagues,
+                matchVersion = state.matchVersion + 1,
+            )
+        }
+        persist()
+    }
 
     fun ensureLoaded() {
         if (initialized) return
         initialized = true
-        val follows = readFollows()
+        persisted = readPersisted()
         val day = SportsTime.todayIso().ifBlank { "2026-01-01" }
-        _state.update { it.copy(loaded = true, follows = follows, day = day) }
+        _state.update {
+            it.copy(
+                loaded = true,
+                follows = persisted.follows,
+                picks = persisted.picks.associateBy { pick -> pick.gameKey },
+                hiddenLeagues = persisted.hiddenLeagues,
+                day = day,
+            )
+        }
         refresh()
+    }
+
+    /** Reloads follows and picks after the active profile changes. */
+    fun reloadForProfile() {
+        if (!initialized) return
+        persisted = readPersisted()
+        _state.update { state ->
+            state.copy(
+                follows = persisted.follows,
+                picks = persisted.picks.associateBy { pick -> pick.gameKey },
+                hiddenLeagues = persisted.hiddenLeagues,
+                selectedGameId = null,
+                matchVersion = state.matchVersion + 1,
+            )
+        }
     }
 
     fun selectDay(isoDate: String) {
@@ -92,6 +167,43 @@ internal object SportsRepository {
 
     fun selectLeague(leagueId: String?) {
         _state.update { it.copy(selectedLeagueId = leagueId) }
+    }
+
+    fun selectMode(mode: SportsViewMode) {
+        _state.update { it.copy(mode = mode, followFilter = null, selectedLeagueId = null) }
+    }
+
+    fun selectSport(sport: String?) {
+        _state.update { it.copy(selectedSport = if (it.selectedSport == sport) null else sport) }
+    }
+
+    fun toggleLeagueVisibility(leagueId: String) {
+        _state.update { state ->
+            state.copy(
+                hiddenLeagues = if (leagueId in state.hiddenLeagues) {
+                    state.hiddenLeagues - leagueId
+                } else {
+                    state.hiddenLeagues + leagueId
+                },
+            )
+        }
+        persist()
+    }
+
+    fun showAllLeagues() {
+        _state.update { it.copy(hiddenLeagues = emptySet()) }
+        persist()
+    }
+
+    fun clearFilters() {
+        _state.update {
+            it.copy(
+                selectedSport = null,
+                selectedLeagueId = null,
+                followFilter = null,
+                mode = SportsViewMode.ALL_EVENTS,
+            )
+        }
     }
 
     fun selectGame(gameId: String?) {
@@ -178,80 +290,106 @@ internal object SportsRepository {
             )
         }
         _state.update { it.copy(follows = next) }
-        val encoded = runCatching { json.encodeToString(next) }.getOrNull() ?: return
-        SportsStorage.saveFollows(encoded)
+        persist()
+    }
+
+    fun unfollow(teamKey: String) {
+        val current = _state.value.follows
+        val next = current.filterNot { it.teamKey == teamKey }
+        if (next.size == current.size) return
+        _state.update { it.copy(follows = next) }
+        persist()
     }
 
     fun followFor(team: SportsTeam): SportsFollow? =
         _state.value.follows.firstOrNull { it.teamKey == team.key }
 
+    /** Saves the user's own channel choice for one game. */
+    fun setManualPick(game: SportsGame, channel: IptvChannel) {
+        val pick = SportsPick(
+            gameKey = game.matchKey,
+            channelKey = channel.key,
+            channelName = channel.name,
+            playlistName = channel.playlistName,
+            savedAtMs = SportsTime.nowMs(),
+        )
+        _state.update { state ->
+            state.copy(
+                picks = state.picks + (game.matchKey to pick),
+                matchVersion = state.matchVersion + 1,
+            )
+        }
+        persist()
+    }
+
+    fun clearManualPick(game: SportsGame) {
+        _state.update { state ->
+            state.copy(
+                picks = state.picks - game.matchKey,
+                matchVersion = state.matchVersion + 1,
+            )
+        }
+        persist()
+    }
+
+    fun rematch() {
+        _state.update { it.copy(matchVersion = it.matchVersion + 1) }
+    }
+
     /**
-     * Channels whose guide, around now, names one of the teams. A guide listing
-     * that names both teams is the strongest match, then one team, then a channel
-     * whose own name carries the team name.
+     * Channels that look like they carry the game. A channel the user picked by
+     * hand comes first, whatever the guide says. The rest are ranked by evidence
+     * in [SportsMatcher].
      */
     fun channelsFor(game: SportsGame): List<SportsChannelHit> {
-        val tokens = teamTokens(game)
-        if (tokens.isEmpty()) return emptyList()
         val iptv = IptvRepository.uiState.value
-        val now = SportsTime.nowMs()
-        val hidden = iptv.hiddenChannels
-        val hiddenGroups = iptv.hiddenGroups
-        val hits = mutableListOf<SportsChannelHit>()
-        iptv.channels.forEach { channel ->
-            if (channel.key in hidden || channel.groupId in hiddenGroups) return@forEach
-            val programmes = iptv.programmesFor(channel)
-                .filter { it.stopMs >= now - 2 * 3_600_000L && it.startMs <= now + 6 * 3_600_000L }
-            val hitsInGuide = programmes.count { programme -> tokens.any { token -> containsWord(programme.title, token) } }
-            val reason: String
-            val strong: Boolean
-            when {
-                hitsInGuide >= 2 -> {
-                    reason = "Guide lists both teams"
-                    strong = true
-                }
-                hitsInGuide == 1 -> {
-                    reason = "Guide lists a team"
-                    strong = true
-                }
-                tokens.any { token -> containsWord(channel.name, token) } -> {
-                    reason = "Channel name matches"
-                    strong = false
-                }
-                else -> return@forEach
+        val ranked = SportsMatcher.rank(
+            game = game,
+            channels = iptv.channels,
+            programmesFor = { channel -> iptv.programmesFor(channel) },
+            nowMs = SportsTime.nowMs(),
+            hiddenChannels = iptv.hiddenChannels,
+            hiddenGroups = iptv.hiddenGroups,
+        )
+        val manual = _state.value.picks[game.matchKey]?.let { pick ->
+            iptv.channels.firstOrNull { channel ->
+                channel.key == pick.channelKey &&
+                    channel.key !in iptv.hiddenChannels &&
+                    channel.groupId !in iptv.hiddenGroups
+            }?.let { channel ->
+                SportsChannelHit(
+                    channel = channel,
+                    reason = "Your pick",
+                    confidence = SportsMatchConfidence.MANUAL,
+                )
             }
-            hits += SportsChannelHit(channel = channel, reason = reason, strong = strong)
         }
-        return hits.sortedWith(compareBy({ !it.strong }, { it.channel.groupName }, { it.channel.name })).take(20)
+        return if (manual == null) {
+            ranked
+        } else {
+            listOf(manual) + ranked.filterNot { hit -> hit.channel.key == manual.channel.key }
+        }
     }
 
-    private fun teamTokens(game: SportsGame): List<String> = buildList {
-        game.teams.forEach { team ->
-            listOf(team.name, team.short, team.abbr)
-                .map { it.trim() }
-                .filter { it.length >= 3 }
-                .forEach { add(it) }
-        }
-    }.distinctBy { it.lowercase() }
-
-    private fun containsWord(text: String, token: String): Boolean {
-        if (text.isBlank() || token.isBlank()) return false
-        val lower = text.lowercase()
-        val needle = token.lowercase()
-        var start = lower.indexOf(needle)
-        while (start >= 0) {
-            val before = lower.getOrNull(start - 1)
-            val after = lower.getOrNull(start + needle.length)
-            val beforeOk = before == null || !before.isLetterOrDigit()
-            val afterOk = after == null || !after.isLetterOrDigit()
-            if (beforeOk && afterOk) return true
-            start = lower.indexOf(needle, start + 1)
-        }
-        return false
+    private fun persist() {
+        val state = _state.value
+        persisted = SportsPersistedState(
+            follows = state.follows,
+            picks = state.picks.values.toList(),
+            hiddenLeagues = state.hiddenLeagues,
+        )
+        val encoded = runCatching { json.encodeToString(persisted) }.getOrNull() ?: return
+        SportsStorage.saveFollows(encoded)
     }
 
-    private fun readFollows(): List<SportsFollow> {
-        val payload = SportsStorage.loadFollows() ?: return emptyList()
-        return runCatching { json.decodeFromString<List<SportsFollow>>(payload) }.getOrDefault(emptyList())
+    private fun readPersisted(): SportsPersistedState {
+        val payload = SportsStorage.loadFollows() ?: return SportsPersistedState()
+        runCatching { json.decodeFromString<SportsPersistedState>(payload) }
+            .getOrNull()
+            ?.let { return it }
+        // Older builds stored a bare list of follows.
+        return runCatching {
+            SportsPersistedState(follows = json.decodeFromString<List<SportsFollow>>(payload))
+        }.getOrDefault(SportsPersistedState())
     }
 }

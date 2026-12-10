@@ -61,13 +61,30 @@ import javax.swing.JComponent
  * desktop preferences, and guide times are shown in the computer's local time zone.
  */
 private fun installIptvPlatform() {
-    IptvStorage.loadState = { DesktopStorage.store("iptv").getString("state") }
-    IptvStorage.saveState = { payload -> DesktopStorage.store("iptv").putString("state", payload) }
+    fun iptvStore() = DesktopStorage.store("iptv_p${ProfileRepository.activeProfileId}")
+    IptvStorage.loadState = {
+        iptvStore().getString("state") ?: if (ProfileRepository.activeProfileId == 1) {
+            // The first profile keeps the file older builds wrote.
+            DesktopStorage.store("iptv").getString("state")
+        } else {
+            null
+        }
+    }
+    IptvStorage.saveState = { payload -> iptvStore().putString("state", payload) }
     val zone = java.time.ZoneId.systemDefault()
     val clock = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
     val calendar = java.time.format.DateTimeFormatter.ofPattern("EEE d MMM, HH:mm")
-    SportsStorage.loadFollows = { DesktopStorage.store("sports").getString("follows") }
-    SportsStorage.saveFollows = { payload -> DesktopStorage.store("sports").putString("follows", payload) }
+    fun sportsStore() = DesktopStorage.store("sports_p${ProfileRepository.activeProfileId}")
+    SportsStorage.loadFollows = {
+        sportsStore().getString("follows")
+            ?: if (ProfileRepository.activeProfileId == 1) {
+                // The first profile keeps the file older builds wrote.
+                DesktopStorage.store("sports").getString("follows")
+            } else {
+                null
+            }
+    }
+    SportsStorage.saveFollows = { payload -> sportsStore().putString("follows", payload) }
     val isoDay = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd")
     val shortDay = java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.ENGLISH)
     SportsTime.nowMs = { System.currentTimeMillis() }

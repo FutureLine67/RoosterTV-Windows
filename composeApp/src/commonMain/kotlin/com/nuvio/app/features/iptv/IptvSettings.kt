@@ -86,6 +86,12 @@ internal fun IptvSettingsOverlay(state: IptvUiState, onClose: () -> Unit) {
                         Icon(Icons.Filled.Close, contentDescription = "Close", tint = tokens.colors.textMuted)
                     }
                 }
+                Text(
+                    text = "Your sources are saved in your account and load on every signed-in device.",
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.colors.textMuted,
+                )
                 if (!state.status.isNullOrBlank() || !state.error.isNullOrBlank()) {
                     IptvMessageBar(
                         status = state.status,

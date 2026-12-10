@@ -35,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,7 +65,10 @@ private enum class IptvVodSort(val label: String) {
     }
 }
 
-/** Movies or series from the Xtream provider: categories, search and the poster grid. */
+/**
+ * Movies or series: the account's VODStack library first, then the Xtream provider's own
+ * catalogue. Both use the same category list, search box and poster grid.
+ */
 @Composable
 internal fun VodPane(
     state: IptvUiState,
@@ -72,17 +76,37 @@ internal fun VodPane(
     search: String,
     onSearch: (String) -> Unit,
 ) {
+    val vodstack = state.vodstackSources.firstOrNull()
+    var sourcePicked by remember(kind) { mutableStateOf(false) }
+    var source by remember(kind) {
+        mutableStateOf(if (vodstack != null) IptvVodSource.VODSTACK else IptvVodSource.PROVIDER)
+    }
+    // VODStack is the primary source: it is picked as soon as the account has it, unless the
+    // user chose the IPTV provider themselves.
+    LaunchedEffect(vodstack != null) {
+        if (!sourcePicked) source = if (vodstack != null) IptvVodSource.VODSTACK else IptvVodSource.PROVIDER
+    }
+    LaunchedEffect(search, source, kind) {
+        IptvRepository.searchVodStack(kind, if (source == IptvVodSource.VODSTACK) search else "")
+    }
+
     val categories = state.vodCategories.filter { category ->
         category.kind == kind &&
-            (state.selectedPlaylistId == null || category.playlistId == state.selectedPlaylistId)
+            category.source == source &&
+            (source == IptvVodSource.VODSTACK ||
+                state.selectedPlaylistId == null ||
+                category.playlistId == state.selectedPlaylistId)
     }
-    // A category belongs to one provider; changing the source filter must not leave a
+    // A category belongs to one source; changing the source filter must not leave a
     // category selected that the new source does not have.
-    var category by remember(kind, state.selectedPlaylistId) { mutableStateOf<IptvVodCategory?>(null) }
+    var category by remember(kind, state.selectedPlaylistId, source) { mutableStateOf<IptvVodCategory?>(null) }
     var sort by remember(kind) { mutableStateOf(IptvVodSort.NAME) }
     val scoped = state.vodItems.filter { item ->
         item.kind == kind &&
-            (state.selectedPlaylistId == null || item.playlistId == state.selectedPlaylistId)
+            item.source == source &&
+            (source == IptvVodSource.VODSTACK ||
+                state.selectedPlaylistId == null ||
+                item.playlistId == state.selectedPlaylistId)
     }
     val selectedCategory = category
     val items = remember(scoped, selectedCategory, sort) {
@@ -102,7 +126,31 @@ internal fun VodPane(
     }
     val title = if (kind == IptvVodKind.MOVIE) "Movies" else "Series"
 
-    Row(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize()) {
+        if (vodstack != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                IptvModeButton(
+                    label = vodstack.name,
+                    selected = source == IptvVodSource.VODSTACK,
+                    onClick = {
+                        sourcePicked = true
+                        source = IptvVodSource.VODSTACK
+                    },
+                )
+                IptvModeButton(
+                    label = "IPTV provider",
+                    selected = source == IptvVodSource.PROVIDER,
+                    onClick = {
+                        sourcePicked = true
+                        source = IptvVodSource.PROVIDER
+                    },
+                )
+            }
+        }
+        Row(Modifier.weight(1f).fillMaxWidth()) {
         Column(Modifier.width(230.dp).fillMaxHeight()) {
             Text(
                 text = title,
@@ -150,16 +198,47 @@ internal fun VodPane(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            val visible = remember(items, search) {
-                val query = search.trim()
-                if (query.isEmpty()) items else items.filter { it.name.contains(query, ignoreCase = true) }
+            val query = search.trim()
+            val searchMatches = remember(state.vodstackSearchItems, kind) {
+                state.vodstackSearchItems.filter { it.kind == kind }
+            }
+            val visible = remember(items, searchMatches, query, source) {
+                if (query.isEmpty()) {
+                    items
+                } else {
+                    val local = items.filter { it.name.contains(query, ignoreCase = true) }
+                    val remote = if (source == IptvVodSource.VODSTACK) {
+                        searchMatches.filter { it.name.contains(query, ignoreCase = true) }
+                    } else {
+                        emptyList()
+                    }
+                    (remote + local).distinctBy { it.key }
+                }
             }
             if (visible.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "Nothing here yet.",
-                        color = MaterialTheme.nuvio.colors.textMuted,
-                    )
+                    if (source == IptvVodSource.VODSTACK && state.vodstackLoading) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.width(18.dp).height(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "Loading VODStack…",
+                                color = MaterialTheme.nuvio.colors.textMuted,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = when {
+                                query.isNotEmpty() -> "No $title match \"$query\"."
+                                source == IptvVodSource.VODSTACK -> "VODStack has no $title yet."
+                                else -> "Nothing here yet."
+                            },
+                            color = MaterialTheme.nuvio.colors.textMuted,
+                        )
+                    }
                 }
             } else {
                 LazyVerticalGrid(
@@ -174,6 +253,7 @@ internal fun VodPane(
                 }
             }
         }
+    }
     }
 }
 
@@ -324,11 +404,7 @@ internal fun VodDetailsOverlay(
                         }
                         Spacer(Modifier.height(12.dp))
                         if (item.kind == IptvVodKind.MOVIE) {
-                            val launch = IptvRepository.vodLaunch(item)
-                            Button(
-                                onClick = { launch?.let(onPlay) },
-                                enabled = launch != null,
-                            ) {
+                            Button(onClick = { IptvRepository.requestVodPlayback(item, null, onPlay) }) {
                                 Icon(Icons.Filled.PlayArrow, contentDescription = null)
                                 Spacer(Modifier.width(6.dp))
                                 Text("Watch movie")
@@ -375,6 +451,14 @@ internal fun VodDetailsOverlay(
                     )
                     Spacer(Modifier.height(14.dp))
                 }
+                if (!details.note.isNullOrBlank()) {
+                    Text(
+                        text = details.note,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.colors.textMuted,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
                 if (item.kind == IptvVodKind.SERIES) {
                     Text(
                         text = "Episodes",
@@ -392,10 +476,9 @@ internal fun VodDetailsOverlay(
                                     modifier = Modifier.padding(vertical = 6.dp),
                                 )
                             }
-                            items(items = season.episodes, key = { "${season.season}-${it.episode}" }) { episode ->
-                                val launch = IptvRepository.vodLaunch(item, episode)
+                            items(items = season.episodes, key = { "${season.season}-${it.episode}-${it.externalId}" }) { episode ->
                                 Surface(
-                                    onClick = { launch?.let(onPlay) },
+                                    onClick = { IptvRepository.requestVodPlayback(item, episode, onPlay) },
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                                     shape = RoundedCornerShape(10.dp),
                                     color = tokens.colors.surfaceCard,

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -76,11 +77,14 @@ internal fun IptvTabScreen(
     modifier: Modifier = Modifier,
     topChromePadding: Dp? = null,
     onPlay: (PlayerLaunch) -> Unit,
+    startInVod: Boolean = false,
 ) {
     val state by IptvRepository.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { IptvRepository.ensureLoaded() }
 
-    var mode by remember { mutableStateOf(IptvMode.LIVE) }
+    var mode by remember(startInVod) {
+        mutableStateOf(if (startInVod) IptvMode.MOVIES else IptvMode.LIVE)
+    }
     var settingsOpen by remember { mutableStateOf(false) }
     var guideOpen by remember { mutableStateOf(false) }
     var guideGridOpen by remember { mutableStateOf(false) }
@@ -96,7 +100,13 @@ internal fun IptvTabScreen(
 
     val hasMovies = state.vodItems.any { it.kind == IptvVodKind.MOVIE }
     val hasSeries = state.vodItems.any { it.kind == IptvVodKind.SERIES }
-    LaunchedEffect(hasMovies, hasSeries, state.channels.isEmpty()) {
+    LaunchedEffect(hasMovies, hasSeries, state.channels.isEmpty(), startInVod) {
+        if (startInVod) {
+            // Keep On Demand on a VOD list even while the provider is loading or empty.
+            if (mode == IptvMode.MOVIES && !hasMovies && hasSeries) mode = IptvMode.SERIES
+            if (mode == IptvMode.SERIES && !hasSeries && hasMovies) mode = IptvMode.MOVIES
+            return@LaunchedEffect
+        }
         if (mode == IptvMode.MOVIES && !hasMovies) mode = IptvMode.LIVE
         if (mode == IptvMode.SERIES && !hasSeries) mode = IptvMode.LIVE
         // A provider with no live channels still has movies/series worth opening.
@@ -122,6 +132,7 @@ internal fun IptvTabScreen(
                 mode = mode,
                 hasMovies = hasMovies,
                 hasSeries = hasSeries,
+                onDemand = startInVod,
                 refreshing = state.refreshing,
                 onModeChange = { mode = it },
                 onRefresh = { IptvRepository.refreshAll() },
@@ -137,18 +148,15 @@ internal fun IptvTabScreen(
                 )
             }
             Spacer(Modifier.height(14.dp))
-            if (state.playlists.isEmpty()) {
+            if (state.playlists.isEmpty() && state.vodstackSources.isEmpty() && state.vodItems.isEmpty()) {
                 IptvEmptyState(onSettings = { settingsOpen = true })
             } else {
                 when (mode) {
-                    IptvMode.LIVE -> LiveTvPane(
+                    IptvMode.LIVE -> IptvLiveGuidePane(
                         state = state,
-                        selectedChannel = selectedChannel,
-                        search = search,
                         nowMs = nowMs,
-                        onSearch = { search = it },
                         onPlay = onPlay,
-                        onGuide = { guideOpen = true },
+                        onSettings = { settingsOpen = true },
                     )
                     IptvMode.MOVIES -> VodPane(
                         state = state,
@@ -205,6 +213,7 @@ private fun IptvHeader(
     mode: IptvMode,
     hasMovies: Boolean,
     hasSeries: Boolean,
+    onDemand: Boolean,
     refreshing: Boolean,
     onModeChange: (IptvMode) -> Unit,
     onRefresh: () -> Unit,
@@ -214,7 +223,7 @@ private fun IptvHeader(
     val tokens = MaterialTheme.nuvio
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(
-            imageVector = Icons.Filled.LiveTv,
+            imageVector = if (onDemand) Icons.Rounded.Movie else Icons.Filled.LiveTv,
             contentDescription = null,
             tint = tokens.colors.accent,
             modifier = Modifier.width(30.dp).height(30.dp),
@@ -222,36 +231,44 @@ private fun IptvHeader(
         Spacer(Modifier.width(12.dp))
         Column {
             Text(
-                text = "Live TV",
+                text = if (onDemand) "On Demand" else "Live TV",
                 style = MaterialTheme.typography.titleLarge,
                 color = tokens.colors.textPrimary,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "Xtream and M3U sources, guide, movies and series",
+                text = if (onDemand) {
+                    "Movies and series from VODStack and your IPTV providers"
+                } else {
+                    "Xtream and M3U sources, guide, movies and series"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = tokens.colors.textMuted,
             )
         }
         Spacer(Modifier.weight(1f))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            IptvModeButton("Live TV", selected = mode == IptvMode.LIVE) {
-                onModeChange(IptvMode.LIVE)
+            if (!onDemand) {
+                IptvModeButton("Live TV", selected = mode == IptvMode.LIVE) {
+                    onModeChange(IptvMode.LIVE)
+                }
             }
-            if (hasMovies) {
+            if (onDemand || hasMovies) {
                 IptvModeButton("Movies", selected = mode == IptvMode.MOVIES) {
                     onModeChange(IptvMode.MOVIES)
                 }
             }
-            if (hasSeries) {
+            if (onDemand || hasSeries) {
                 IptvModeButton("Series", selected = mode == IptvMode.SERIES) {
                     onModeChange(IptvMode.SERIES)
                 }
             }
         }
         Spacer(Modifier.width(12.dp))
-        IconButton(onClick = onGuideGrid) {
-            Icon(Icons.Filled.DateRange, contentDescription = "Guide grid", tint = tokens.colors.textMuted)
+        if (!onDemand) {
+            IconButton(onClick = onGuideGrid) {
+                Icon(Icons.Filled.DateRange, contentDescription = "Guide grid", tint = tokens.colors.textMuted)
+            }
         }
         IconButton(onClick = onRefresh, enabled = !refreshing) {
             if (refreshing) {
@@ -261,7 +278,11 @@ private fun IptvHeader(
             }
         }
         IconButton(onClick = onSettings) {
-            Icon(Icons.Filled.Settings, contentDescription = "Live TV settings", tint = tokens.colors.textMuted)
+            Icon(
+                Icons.Filled.Settings,
+                contentDescription = if (onDemand) "On Demand settings" else "Live TV settings",
+                tint = tokens.colors.textMuted,
+            )
         }
     }
 }

@@ -1,11 +1,15 @@
 package com.nuvio.app.features.iptv
 
+import com.nuvio.app.core.auth.AuthRepository
+import com.nuvio.app.features.addons.AddonRepository
+import com.nuvio.app.features.addons.shouldPushAddonsToServer
 import com.nuvio.app.features.player.PlayerLaunch
 import com.nuvio.app.features.profiles.ProfileRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +30,12 @@ internal data class IptvUiState(
     val programmes: Map<String, List<IptvProgramme>> = emptyMap(),
     val vodCategories: List<IptvVodCategory> = emptyList(),
     val vodItems: List<IptvVodItem> = emptyList(),
+    /** VODStack add-ons saved in the account; their movies and series are the primary catalogue. */
+    val vodstackSources: List<VodStackSource> = emptyList(),
+    val vodstackLoading: Boolean = false,
+    /** Results of a VODStack search for the text in the On Demand search box. */
+    val vodstackSearchItems: List<IptvVodItem> = emptyList(),
+    val vodstackSearchKey: String = "",
     val favorites: Set<String> = emptySet(),
     val recent: List<String> = emptyList(),
     val hiddenGroups: Set<String> = emptySet(),
@@ -84,6 +94,8 @@ internal data class IptvUiState(
 internal object IptvRepository {
     private const val GUIDE_INTERVAL_MS = 12 * 60 * 60 * 1000L
     private const val RECENT_LIMIT = 24
+    private const val VODSTACK_ITEM_LIMIT = 4000
+    private const val VODSTACK_SEARCH_DEBOUNCE_MS = 300L
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -101,10 +113,16 @@ internal object IptvRepository {
     private var guideQueuedForce = false
     private var detailsJob: Job? = null
     private var guideUpdatedMs: Map<String, Long> = emptyMap()
+    private var vodstackWatcher: Job? = null
+    private var vodstackJob: Job? = null
+    private var vodstackSearchJob: Job? = null
+    private var vodstackSignature: String? = null
+    private var vodstackGeneration = 0
 
     fun ensureLoaded() {
         if (initialized) return
         initialized = true
+        watchVodStack()
         val persisted = readPersisted()
         if (persisted == null) {
             _state.update { it.copy(loaded = true) }
@@ -131,6 +149,221 @@ internal object IptvRepository {
             // refresh whenever the tab loads instead of showing an empty list for six hours.
             refreshAll(silent = true)
         }
+    }
+
+    /** Reloads the local setup after the active profile changes. */
+    fun reloadForProfile() {
+        refreshJob?.cancel()
+        guideJob?.cancel()
+        detailsJob?.cancel()
+        vodstackJob?.cancel()
+        vodstackSearchJob?.cancel()
+        refreshJob = null
+        guideJob = null
+        detailsJob = null
+        vodstackJob = null
+        vodstackSearchJob = null
+        vodstackGeneration += 1
+        guideUpdatedMs = emptyMap()
+        val vodstackSources = _state.value.vodstackSources
+        initialized = false
+        _state.value = IptvUiState(loaded = true, vodstackSources = vodstackSources)
+        ensureLoaded()
+        if (vodstackSources.isNotEmpty()) loadVodStack(vodstackSources)
+    }
+
+    // ----- VODStack --------------------------------------------------------------------
+
+    /**
+     * Follows the account's add-ons. The VODStack add-on holds the account's movies and series,
+     * so its catalogue is loaded automatically and shown first on On Demand.
+     */
+    private fun watchVodStack() {
+        if (vodstackWatcher?.isActive == true) return
+        vodstackWatcher = scope.launch {
+            AddonRepository.initialize()
+            // Read the account's add-ons from the server only for a real signed-in session, so
+            // an anonymous launch cannot replace the local add-on list with an empty answer.
+            if (AddonRepository.uiState.value.addons.isEmpty() && shouldPushAddonsToServer(AuthRepository.state.value)) {
+                runCatching { AddonRepository.pullFromServer(ProfileRepository.activeProfileId) }
+            }
+            AddonRepository.awaitManifestsLoaded()
+            AddonRepository.uiState.collect { addons ->
+                val sources = vodStackSources(addons.addons)
+                if (sources != _state.value.vodstackSources) {
+                    _state.update { it.copy(vodstackSources = sources) }
+                }
+                val signature = sources.joinToString("|") { it.key }
+                if (signature != vodstackSignature) {
+                    vodstackSignature = signature
+                    loadVodStack(sources)
+                }
+            }
+        }
+    }
+
+    /** Reads every VODStack row of the account. Only the add-on link is stored; rows are read again. */
+    private fun loadVodStack(sources: List<VodStackSource>) {
+        vodstackJob?.cancel()
+        vodstackSearchJob?.cancel()
+        vodstackJob = null
+        vodstackSearchJob = null
+        val generation = ++vodstackGeneration
+        _state.update { state ->
+            state.copy(
+                vodstackLoading = sources.isNotEmpty(),
+                vodstackSearchItems = emptyList(),
+                vodstackSearchKey = "",
+                vodItems = state.vodItems.filterNot { it.source == IptvVodSource.VODSTACK },
+                vodCategories = state.vodCategories.filterNot { it.source == IptvVodSource.VODSTACK },
+            )
+        }
+        if (sources.isEmpty()) return
+        vodstackJob = scope.launch {
+            val items = mutableListOf<IptvVodItem>()
+            val categories = mutableListOf<IptvVodCategory>()
+            var failure: String? = null
+            for (source in sources) {
+                for (catalog in source.catalogs) {
+                    if (items.size >= VODSTACK_ITEM_LIMIT) break
+                    val result = runCatching { vodStackCatalog(source, catalog) }
+                    result.onSuccess { metas ->
+                        if (metas.isEmpty()) return@onSuccess
+                        items += vodStackItems(source, catalog.kind, catalog.id, metas)
+                        categories += IptvVodCategory(
+                            id = catalog.id,
+                            name = catalog.name,
+                            kind = catalog.kind,
+                            playlistId = source.key,
+                            playlistName = source.name,
+                            source = IptvVodSource.VODSTACK,
+                        )
+                    }
+                    result.onFailure { error ->
+                        if (failure == null) failure = "VODStack: ${friendly(error)}"
+                    }
+                }
+            }
+            if (generation != vodstackGeneration) return@launch
+            _state.update { state ->
+                state.copy(
+                    vodstackLoading = false,
+                    vodItems = (state.vodItems + items).distinctBy { it.key },
+                    vodCategories = (state.vodCategories + categories)
+                        .distinctBy { "${it.playlistId}|${it.source}|${it.kind}|${it.id}" },
+                    error = state.error ?: failure,
+                )
+            }
+        }
+    }
+
+    /** Search inside the VODStack library, so a title outside the loaded rows is still found. */
+    fun searchVodStack(kind: IptvVodKind, query: String) {
+        val text = query.trim()
+        val source = _state.value.vodstackSources.firstOrNull()
+        if (source == null || text.length < 2) {
+            vodstackSearchJob?.cancel()
+            vodstackSearchJob = null
+            if (_state.value.vodstackSearchItems.isNotEmpty() || _state.value.vodstackSearchKey.isNotEmpty()) {
+                _state.update { it.copy(vodstackSearchItems = emptyList(), vodstackSearchKey = "") }
+            }
+            return
+        }
+        val searchKey = "${source.key}|${kind.name}|${text.lowercase()}"
+        if (searchKey == _state.value.vodstackSearchKey) return
+        vodstackSearchJob?.cancel()
+        vodstackSearchJob = scope.launch {
+            delay(VODSTACK_SEARCH_DEBOUNCE_MS)
+            val result = runCatching { vodStackSearch(source, kind, text) }
+            result.onSuccess { metas ->
+                _state.update {
+                    it.copy(
+                        vodstackSearchItems = vodStackItems(source, kind, VODSTACK_SEARCH_CATALOG, metas),
+                        vodstackSearchKey = searchKey,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * The setup saved in the account's profile settings. It contains the same playlists and
+     * guides as the local file, so another signed-in device can use them without adding them
+     * again. Credentials are part of the account payload and are never written to logs.
+     */
+    fun exportForSync(): String? {
+        if (!initialized) ensureLoaded()
+        val state = _state.value
+        if (state.playlists.isEmpty() && state.epgSources.isEmpty()) {
+            return IptvStorage.read()
+        }
+        return runCatching { json.encodeToString(persistedSnapshot(state)) }.getOrNull()
+    }
+
+    /**
+     * Applies the setup pulled from the account. A payload with both lists empty is an explicit
+     * account clear; a payload with only one kind of source keeps the local copy of the other
+     * kind, so an older or partial payload cannot delete playlists by accident.
+     */
+    fun applyAccountSetup(payload: String) {
+        val restored = runCatching {
+            json.decodeFromString<IptvPersistedState>(payload)
+        }.getOrNull() ?: return
+        val current = _state.value
+        val remoteHasPlaylists = restored.playlists.isNotEmpty()
+        val remoteHasGuides = restored.epgSources.isNotEmpty()
+        val effectivePlaylists = when {
+            remoteHasPlaylists -> restored.playlists
+            remoteHasGuides -> current.playlists
+            else -> emptyList()
+        }
+        val effectiveGuides = when {
+            remoteHasGuides -> restored.epgSources
+            remoteHasPlaylists -> current.epgSources
+            else -> emptyList()
+        }
+        if (
+            current.playlists == effectivePlaylists &&
+            current.epgSources == effectiveGuides &&
+            current.favorites == restored.favorites &&
+            current.hiddenGroups == restored.hiddenGroups &&
+            current.hiddenChannels == restored.hiddenChannels &&
+            current.streamFormat == restored.streamFormat
+        ) {
+            return
+        }
+        val vodstackSources = current.vodstackSources
+        refreshJob?.cancel()
+        guideJob?.cancel()
+        detailsJob?.cancel()
+        refreshJob = null
+        guideJob = null
+        detailsJob = null
+        initialized = true
+        guideUpdatedMs = when {
+            remoteHasGuides -> restored.guideUpdatedMs
+            remoteHasPlaylists -> guideUpdatedMs
+            else -> emptyMap()
+        }
+        _state.value = IptvUiState(
+            loaded = true,
+            playlists = effectivePlaylists,
+            epgSources = effectiveGuides,
+            favorites = restored.favorites,
+            recent = restored.recent,
+            hiddenGroups = restored.hiddenGroups,
+            hiddenChannels = restored.hiddenChannels,
+            streamFormat = restored.streamFormat,
+            selectedPlaylistId = restored.selectedPlaylistId
+                ?.takeIf { id -> effectivePlaylists.any { it.id == id } }
+                ?: effectivePlaylists.firstOrNull()?.id,
+            selectedChannelKey = restored.lastChannelKey,
+            lastUpdatedMs = restored.lastUpdatedMs,
+            vodstackSources = vodstackSources,
+        )
+        persist()
+        if (effectivePlaylists.any { it.enabled }) refreshAll(silent = true)
+        if (vodstackSources.isNotEmpty()) loadVodStack(vodstackSources)
     }
 
     // ----- sources ---------------------------------------------------------------------
@@ -314,6 +547,7 @@ internal object IptvRepository {
     }
 
     fun refreshAll(silent: Boolean = false) {
+        if (_state.value.vodstackSources.isNotEmpty()) loadVodStack(_state.value.vodstackSources)
         if (refreshJob?.isActive == true) {
             // A source was added or a setup restored while the startup refresh ran; run once
             // more when it finishes instead of silently dropping the change.
@@ -341,6 +575,8 @@ internal object IptvRepository {
             val updatedPlaylists = mutableListOf<IptvPlaylist>()
             val failures = mutableListOf<String>()
             val failedPlaylistIds = mutableSetOf<String>()
+            val vodstackItems = _state.value.vodItems.filter { it.source == IptvVodSource.VODSTACK }
+            val vodstackCategories = _state.value.vodCategories.filter { it.source == IptvVodSource.VODSTACK }
             for (playlist in playlists) {
                 _state.update { it.copy(status = "Loading ${playlist.name}…") }
                 val result = runCatching { IptvApi.loadPlaylist(playlist) }
@@ -390,9 +626,9 @@ internal object IptvRepository {
                     playlists = mergedPlaylists,
                     channels = currentChannels,
                     groups = groups,
-                    vodCategories = (vodCategories + retainedCategories)
-                        .distinctBy { "${it.playlistId}|${it.kind}|${it.id}|${it.name}" },
-                    vodItems = dedupedVod,
+                    vodCategories = (vodCategories + retainedCategories + vodstackCategories)
+                        .distinctBy { "${it.playlistId}|${it.source}|${it.kind}|${it.id}|${it.name}" },
+                    vodItems = (dedupedVod + vodstackItems).distinctBy { it.key },
                     selectedChannelKey = selected,
                     lastUpdatedMs = if (failures.isEmpty()) now() else it.lastUpdatedMs,
                 )
@@ -593,6 +829,47 @@ internal object IptvRepository {
         // in the plot, cast and episodes when the details call answers.
         _state.update { it.copy(loadingVodDetails = true, vodDetails = IptvVodDetails(item = item)) }
         detailsJob = scope.launch {
+            if (item.source == IptvVodSource.VODSTACK) {
+                val source = _state.value.vodstackSources.firstOrNull { it.key == item.playlistId }
+                if (source == null) {
+                    _state.update {
+                        it.copy(
+                            loadingVodDetails = false,
+                            vodDetails = IptvVodDetails(
+                                item = item,
+                                note = "The VODStack add-on is not loaded for this profile.",
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+                val vodstackResult = runCatching { vodStackDetails(source, item) }
+                vodstackResult.onSuccess { details ->
+                    _state.update {
+                        it.copy(
+                            loadingVodDetails = false,
+                            vodDetails = IptvVodDetails(
+                                item = item,
+                                plot = details.plot,
+                                seasons = details.seasons,
+                                note = details.note,
+                            ),
+                        )
+                    }
+                }
+                vodstackResult.onFailure { error ->
+                    _state.update {
+                        it.copy(
+                            loadingVodDetails = false,
+                            vodDetails = IptvVodDetails(
+                                item = item,
+                                note = "Could not load the details from VODStack: ${friendly(error)}",
+                            ),
+                        )
+                    }
+                }
+                return@launch
+            }
             val playlist = _state.value.playlists.firstOrNull { it.id == item.playlistId }
             if (playlist == null) {
                 _state.update { it.copy(loadingVodDetails = false) }
@@ -664,6 +941,49 @@ internal object IptvRepository {
             videoId = null,
             contentType = "channel",
             headers = headersFor(playlist),
+        )
+    }
+
+    /**
+     * Starts a movie or episode. VODStack titles ask the add-on for the stream first, so this
+     * runs in the background and hands the launch to the player when the link is ready.
+     */
+    fun requestVodPlayback(
+        item: IptvVodItem,
+        episode: IptvEpisode? = null,
+        onLaunch: (PlayerLaunch) -> Unit,
+    ) {
+        if (item.source == IptvVodSource.PROVIDER) {
+            val launch = vodLaunch(item, episode)
+            if (launch == null) showError("This title has no playable link.") else onLaunch(launch)
+            return
+        }
+        scope.launch {
+            val launch = runCatching { vodStackLaunch(item, episode) }.getOrNull()
+            if (launch == null) {
+                _state.update { it.copy(error = "VODStack did not return a stream for this title.") }
+            } else {
+                onLaunch(launch)
+            }
+        }
+    }
+
+    private suspend fun vodStackLaunch(item: IptvVodItem, episode: IptvEpisode?): PlayerLaunch? {
+        val source = _state.value.vodstackSources.firstOrNull { it.key == item.playlistId } ?: return null
+        val playingId = episode?.externalId?.takeIf { it.isNotBlank() } ?: item.externalId
+        val url = vodStackStream(source, item.kind, playingId) ?: return null
+        val title = episode?.let { "${item.name} • S${it.season} E${it.episode}" } ?: item.name
+        return playerLaunch(
+            title = title,
+            url = url,
+            logo = item.logo,
+            subtitle = episode?.title ?: item.name,
+            provider = source.name,
+            parentKey = "vodstack:${item.externalId}",
+            parentType = if (item.kind == IptvVodKind.MOVIE) "movie" else "series",
+            videoId = "vodstack:${item.externalId}" + (episode?.let { ":${it.season}:${it.episode}" } ?: ""),
+            contentType = "iptv",
+            headers = emptyMap(),
         )
     }
 
@@ -755,23 +1075,23 @@ internal object IptvRepository {
     }
 
     private fun persist() {
-        val state = _state.value
-        val persisted = IptvPersistedState(
-            playlists = state.playlists,
-            epgSources = state.epgSources,
-            favorites = state.favorites,
-            recent = state.recent,
-            hiddenGroups = state.hiddenGroups,
-            hiddenChannels = state.hiddenChannels,
-            streamFormat = state.streamFormat,
-            selectedPlaylistId = state.selectedPlaylistId,
-            lastChannelKey = state.selectedChannelKey,
-            lastUpdatedMs = state.lastUpdatedMs,
-            guideUpdatedMs = guideUpdatedMs,
-        )
-        val encoded = runCatching { json.encodeToString(persisted) }.getOrNull() ?: return
+        val encoded = runCatching { json.encodeToString(persistedSnapshot(_state.value)) }.getOrNull() ?: return
         IptvStorage.write(encoded)
     }
+
+    private fun persistedSnapshot(state: IptvUiState): IptvPersistedState = IptvPersistedState(
+        playlists = state.playlists,
+        epgSources = state.epgSources,
+        favorites = state.favorites,
+        recent = state.recent,
+        hiddenGroups = state.hiddenGroups,
+        hiddenChannels = state.hiddenChannels,
+        streamFormat = state.streamFormat,
+        selectedPlaylistId = state.selectedPlaylistId,
+        lastChannelKey = state.selectedChannelKey,
+        lastUpdatedMs = state.lastUpdatedMs,
+        guideUpdatedMs = guideUpdatedMs,
+    )
 
     // ----- helpers ---------------------------------------------------------------------
 

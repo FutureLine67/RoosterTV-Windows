@@ -17,6 +17,7 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.security.MessageDigest
 import java.time.Duration
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -54,7 +55,7 @@ actual object AppUpdaterPlatform {
 
     actual val releaseSource: AppUpdateReleaseSource = AppUpdateReleaseSource(
         owner = "FutureLine67",
-        repo = "roostertv",
+        repo = "RoosterTV-Windows",
         channelBranch = null,
         includePrereleases = true,
         userAgent = "RoosterTV",
@@ -86,6 +87,7 @@ actual object AppUpdaterPlatform {
     actual suspend fun downloadUpdateAsset(
         assetUrl: String,
         assetName: String,
+        expectedSha256: String?,
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -129,6 +131,13 @@ actual object AppUpdaterPlatform {
                 if (!tempFile.renameTo(destination)) {
                     tempFile.copyTo(destination, overwrite = true)
                     tempFile.delete()
+                }
+                if (expectedSha256 != null) {
+                    val actualSha256 = sha256(destination)
+                    if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                        destination.delete()
+                        error(runBlocking { getString(Res.string.updates_download_failed) })
+                    }
                 }
                 destination.absolutePath
             } catch (t: Throwable) {
@@ -369,3 +378,16 @@ internal fun appImageReplaceScript(
 }
 
 private fun singleQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
+private fun sha256(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}

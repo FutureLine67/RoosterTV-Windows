@@ -442,6 +442,8 @@ internal fun MainAppContent(
             AppScreenTab.Home -> homeScrollToTopRequests.tryEmit(Unit)
             AppScreenTab.LiveTv -> Unit
             AppScreenTab.Sports -> Unit
+            AppScreenTab.OnDemand -> Unit
+            AppScreenTab.Calendar -> Unit
             AppScreenTab.Search -> {
                 searchFocusRequestCount++
                 searchScrollToTopRequests.tryEmit(Unit)
@@ -1464,6 +1466,8 @@ internal fun MainAppContent(
                             AppScreenTab.Home -> "home"
                             AppScreenTab.LiveTv -> "live_tv"
                             AppScreenTab.Sports -> "sports"
+                            AppScreenTab.OnDemand -> "on_demand"
+                            AppScreenTab.Calendar -> "calendar"
                             AppScreenTab.Search -> "search"
                             AppScreenTab.Library -> "library"
                             AppScreenTab.Settings -> "settings"
@@ -1599,6 +1603,7 @@ internal fun MainAppContent(
                                     }
                                 },
                                 onOpenLiveTvTab = { activateTab(AppScreenTab.LiveTv) },
+                                onOpenSportsTab = { activateTab(AppScreenTab.Sports) },
                                 onDownloadsClick = { navController.navigate(DownloadsRoute(downloadsTitle)) },
                                 onContinueWatchingClick = onContinueWatchingClick,
                                 onContinueWatchingLongPress = onContinueWatchingLongPress,

@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.SportsSoccer
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -56,9 +58,11 @@ import com.nuvio.app.features.settings.ThemeSettingsRepository
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.compose_nav_calendar
 import nuvio.composeapp.generated.resources.compose_nav_home
 import nuvio.composeapp.generated.resources.compose_nav_library
 import nuvio.composeapp.generated.resources.compose_nav_live_tv
+import nuvio.composeapp.generated.resources.compose_nav_on_demand
 import nuvio.composeapp.generated.resources.compose_nav_sports
 import nuvio.composeapp.generated.resources.compose_nav_profile
 import nuvio.composeapp.generated.resources.compose_nav_search
@@ -151,6 +155,18 @@ internal fun MainTabsDestination(
                     onClick = { onTabSelected(AppScreenTab.Sports) },
                     icon = Icons.Filled.SportsSoccer,
                     label = stringResource(Res.string.compose_nav_sports),
+                ),
+                FloatingNavigationItem(
+                    selected = selectedTab == AppScreenTab.OnDemand,
+                    onClick = { onTabSelected(AppScreenTab.OnDemand) },
+                    icon = Icons.Rounded.Movie,
+                    label = stringResource(Res.string.compose_nav_on_demand),
+                ),
+                FloatingNavigationItem(
+                    selected = selectedTab == AppScreenTab.Calendar,
+                    onClick = { onTabSelected(AppScreenTab.Calendar) },
+                    icon = Icons.Filled.CalendarMonth,
+                    label = stringResource(Res.string.compose_nav_calendar),
                 ),
                 FloatingNavigationItem(
                     selected = selectedTab == AppScreenTab.Search,

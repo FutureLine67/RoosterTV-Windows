@@ -440,6 +440,8 @@ internal fun MainAppContent(
 
         when (tab) {
             AppScreenTab.Home -> homeScrollToTopRequests.tryEmit(Unit)
+            AppScreenTab.LiveTv -> Unit
+            AppScreenTab.Sports -> Unit
             AppScreenTab.Search -> {
                 searchFocusRequestCount++
                 searchScrollToTopRequests.tryEmit(Unit)
@@ -1460,6 +1462,8 @@ internal fun MainAppContent(
                         ControllerFocusEngine.setNavigationZoneExpanded(true)
                         val tabName = when (selectedTab) {
                             AppScreenTab.Home -> "home"
+                            AppScreenTab.LiveTv -> "live_tv"
+                            AppScreenTab.Sports -> "sports"
                             AppScreenTab.Search -> "search"
                             AppScreenTab.Library -> "library"
                             AppScreenTab.Settings -> "settings"
@@ -1586,6 +1590,15 @@ internal fun MainAppContent(
                                         activateTab(AppScreenTab.Settings)
                                     }
                                 },
+                                onLiveTvPlay = { launch ->
+                                    if (externalPlayerSupported && playerSettingsUiState.externalPlayerEnabled) {
+                                        coroutineScope.launch { openExternalPlayback(launch) }
+                                    } else {
+                                        val launchId = PlayerLaunchStore.put(launch)
+                                        navController.navigate(PlayerRoute(launchId = launchId, title = launch.title))
+                                    }
+                                },
+                                onOpenLiveTvTab = { activateTab(AppScreenTab.LiveTv) },
                                 onDownloadsClick = { navController.navigate(DownloadsRoute(downloadsTitle)) },
                                 onContinueWatchingClick = onContinueWatchingClick,
                                 onContinueWatchingLongPress = onContinueWatchingLongPress,

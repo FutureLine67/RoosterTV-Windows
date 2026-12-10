@@ -4,6 +4,8 @@ import com.nuvio.app.core.ui.NativeNavigationTab
 
 enum class AppScreenTab {
     Home,
+    LiveTv,
+    Sports,
     Search,
     Library,
     Settings,
@@ -17,6 +19,9 @@ enum class AppScreenTab {
 
 internal fun AppScreenTab.toNativeNavigationTab(): NativeNavigationTab = when (this) {
     AppScreenTab.Home -> NativeNavigationTab.Home
+    // The native tab bar is the mobile layout; Live TV lives in the desktop shell only.
+    AppScreenTab.LiveTv -> NativeNavigationTab.Home
+    AppScreenTab.Sports -> NativeNavigationTab.Home
     AppScreenTab.Search -> NativeNavigationTab.Search
     AppScreenTab.Library -> NativeNavigationTab.Library
     AppScreenTab.Settings -> NativeNavigationTab.Settings

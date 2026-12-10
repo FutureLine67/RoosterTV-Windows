@@ -61,7 +61,7 @@ internal class LinuxScreenSaverInhibitor private constructor(
         private const val TYPE_STRING = 115 // 's'
         private const val TYPE_UINT32 = 117 // 'u'
         private const val TYPE_INVALID = 0
-        private const val APPLICATION = "Nuvio"
+        private const val APPLICATION = "Rooster TV"
         private const val REASON = "Media playback"
 
         // gnome-session inhibit flags: 4 = suspend, 8 = idle (screen blank, lock and idle actions).

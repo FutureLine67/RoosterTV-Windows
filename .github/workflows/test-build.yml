@@ -1,0 +1,44 @@
+name: RoosterTV Windows test build
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-build:
+    runs-on: windows-2022
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+          lfs: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build Windows test installer
+        shell: pwsh
+        env:
+          NUVIO_SUPABASE_URL: https://roostertv-api.nolanslab.cc
+          NUVIO_SUPABASE_ANON_KEY: ${{ vars.NUVIO_BACKEND_KEY }}
+        run: |
+          $version = '1.0.4078.44'
+          nuget install Microsoft.Web.WebView2 -Version $version -OutputDirectory "$env:RUNNER_TEMP\nuget" -DirectDownload -NonInteractive
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $webview = "$env:RUNNER_TEMP\nuget\Microsoft.Web.WebView2.$version"
+          .\gradlew.bat :composeApp:packageReleaseMsi "-Pnuvio.webview2.dir=$webview" "-Pcompose.desktop.packaging.checkJdkVendor=false" --no-configuration-cache --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RoosterTV-Windows-test
+          path: composeApp/build/compose/release-msis/*.msi
+          if-no-files-found: error
+          retention-days: 14

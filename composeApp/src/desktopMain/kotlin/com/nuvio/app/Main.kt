@@ -21,6 +21,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.deeplink.handleAppUrl
+import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.diagnostics.SentryInitializer
 import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.core.ui.ProvideDesktopWindowInsets
@@ -29,6 +30,8 @@ import com.nuvio.app.features.discordrpc.DiscordPresenceManager
 import com.nuvio.app.features.p2p.P2pStreamingEngine
 import com.nuvio.app.features.plugins.configureDesktopQuickJsLibrary
 import com.nuvio.app.features.player.PlatformPlayerSurface
+import com.nuvio.app.features.iptv.IptvStorage
+import com.nuvio.app.features.iptv.IptvTime
 import com.nuvio.app.features.player.desktop.DesktopAppFullscreenController
 import com.nuvio.app.features.player.desktop.DesktopHostOs
 import com.nuvio.app.features.player.desktop.DesktopWindowGeometry
@@ -46,10 +49,49 @@ import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.settings.AppIconRepository
 import com.nuvio.app.features.settings.applyDesktopRendererPreference
 import com.nuvio.app.features.settings.transparentPreviewResource
+import com.nuvio.app.features.sports.SportsStorage
+import com.nuvio.app.features.sports.SportsTime
 import java.awt.Desktop
 import javax.imageio.ImageIO
 import java.awt.Color as AwtColor
 import javax.swing.JComponent
+
+/**
+ * Desktop platform pieces for the Live TV tab: the setup file lives next to the other
+ * desktop preferences, and guide times are shown in the computer's local time zone.
+ */
+private fun installIptvPlatform() {
+    IptvStorage.loadState = { DesktopStorage.store("iptv").getString("state") }
+    IptvStorage.saveState = { payload -> DesktopStorage.store("iptv").putString("state", payload) }
+    val zone = java.time.ZoneId.systemDefault()
+    val clock = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+    val calendar = java.time.format.DateTimeFormatter.ofPattern("EEE d MMM, HH:mm")
+    SportsStorage.loadFollows = { DesktopStorage.store("sports").getString("follows") }
+    SportsStorage.saveFollows = { payload -> DesktopStorage.store("sports").putString("follows", payload) }
+    val isoDay = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd")
+    val shortDay = java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.ENGLISH)
+    SportsTime.nowMs = { System.currentTimeMillis() }
+    SportsTime.todayIso = { java.time.LocalDate.now(zone).format(isoDay) }
+    SportsTime.shiftIso = { date, offset ->
+        runCatching { java.time.LocalDate.parse(date, isoDay).plusDays(offset.toLong()).format(isoDay) }
+            .getOrDefault(date)
+    }
+    SportsTime.isoOf = { epochMs ->
+        java.time.Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate().format(isoDay)
+    }
+    SportsTime.dayLabel = { date ->
+        runCatching { java.time.LocalDate.parse(date, isoDay).format(shortDay) }.getOrDefault(date)
+    }
+    SportsTime.clock = { epochMs ->
+        java.time.Instant.ofEpochMilli(epochMs).atZone(zone).format(clock)
+    }
+    IptvTime.time = { epochMs ->
+        java.time.Instant.ofEpochMilli(epochMs).atZone(zone).format(clock)
+    }
+    IptvTime.day = { epochMs ->
+        java.time.Instant.ofEpochMilli(epochMs).atZone(zone).format(calendar)
+    }
+}
 
 private val NuvioDesktopNativeBackground = AwtColor(0x0D, 0x0D, 0x0D)
 private const val MacosDarkAquaAppearance = "NSAppearanceNameDarkAqua"
@@ -75,6 +117,7 @@ fun main(args: Array<String>) {
     AppIconRepository.ensureLoaded()
     AutoSyncPreferencesDesktop.initialize()
     DiscordPresenceManager.start()
+    installIptvPlatform()
 
     application {
         val appIconState by AppIconRepository.state.collectAsState()
@@ -135,7 +178,7 @@ fun main(args: Array<String>) {
 
         SwingWindow(
             onCloseRequest = closeApplication,
-            title = if (smokePlayerUrl == null) "Nuvio" else "Nuvio Player Smoke",
+            title = if (smokePlayerUrl == null) "Rooster TV" else "Rooster TV Player Smoke",
             state = windowState,
             icon = painterResource(appIconState.selected.transparentPreviewResource),
             init = ::configureMacosWindowBeforePeer,
@@ -306,5 +349,6 @@ private fun handleDesktopLaunchArgs(args: Array<String>) {
 }
 
 private fun isDesktopAppUrl(value: String): Boolean =
-    value.startsWith("nuvio://", ignoreCase = true) ||
+    value.startsWith("roostertv://", ignoreCase = true) ||
+        value.startsWith("nuvio://", ignoreCase = true) ||
         value.startsWith("stremio://", ignoreCase = true)

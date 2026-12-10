@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
@@ -91,10 +93,13 @@ import com.nuvio.app.features.profiles.AvatarCatalogItem
 import com.nuvio.app.features.profiles.AvatarRepository
 import com.nuvio.app.features.profiles.MAX_PROFILES
 import com.nuvio.app.features.profiles.NuvioProfile
+import com.nuvio.app.features.iptv.IptvTabScreen
+import com.nuvio.app.features.player.PlayerLaunch
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.profiles.ProfileSwitcherTab
 import com.nuvio.app.features.profiles.SidebarProfileSwitcherStack
 import com.nuvio.app.features.search.SearchScreen
+import com.nuvio.app.features.sports.SportsTabScreen
 import com.nuvio.app.features.settings.NavBarStyle
 import com.nuvio.app.features.settings.SettingsScreen
 import com.nuvio.app.features.settings.ThemeSettingsRepository
@@ -108,6 +113,8 @@ import kotlinx.coroutines.flow.Flow
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.compose_nav_home
 import nuvio.composeapp.generated.resources.compose_nav_library
+import nuvio.composeapp.generated.resources.compose_nav_live_tv
+import nuvio.composeapp.generated.resources.compose_nav_sports
 import nuvio.composeapp.generated.resources.compose_nav_profile
 import nuvio.composeapp.generated.resources.compose_nav_search
 import nuvio.composeapp.generated.resources.compose_nav_settings
@@ -179,6 +186,8 @@ internal data class AppTabActions(
     val onContinueWatchingClick: ((ContinueWatchingItem) -> Unit)? = null,
     val onContinueWatchingLongPress: ((ContinueWatchingItem) -> Unit)? = null,
     val onSwitchProfile: (() -> Unit)? = null,
+    val onLiveTvPlay: ((PlayerLaunch) -> Unit)? = null,
+    val onOpenLiveTvTab: (() -> Unit)? = null,
     val onSettingsPageClick: ((pageName: String, title: String) -> Unit)? = null,
     val onHomescreenSettingsClick: () -> Unit = {},
     val onMetaScreenSettingsClick: () -> Unit = {},
@@ -259,6 +268,23 @@ internal fun AppTabHost(
                         onFirstCatalogRendered = actions.onInitialHomeContentRendered,
                     )
                 }
+            }
+
+            AppScreenTab.LiveTv -> {
+                IptvTabScreen(
+                    modifier = contentModifier,
+                    topChromePadding = state.topChromePadding,
+                    onPlay = { launch -> actions.onLiveTvPlay?.invoke(launch) },
+                )
+            }
+
+            AppScreenTab.Sports -> {
+                SportsTabScreen(
+                    modifier = contentModifier,
+                    topChromePadding = state.topChromePadding,
+                    onPlay = { launch -> actions.onLiveTvPlay?.invoke(launch) },
+                    onOpenLiveTv = { actions.onOpenLiveTvTab?.invoke() },
+                )
             }
 
             AppScreenTab.Search -> {
@@ -825,6 +851,34 @@ internal fun DesktopHoverSidebar(
                     Icon(
                         imageVector = Icons.Filled.Home,
                         contentDescription = stringResource(Res.string.compose_nav_home),
+                        modifier = Modifier.size(DesktopSidebarIconSize),
+                        tint = color,
+                    )
+                }
+                DesktopSidebarItem(
+                    id = "sidebar_live_tv",
+                    label = stringResource(Res.string.compose_nav_live_tv),
+                    selected = selectedTab == AppScreenTab.LiveTv,
+                    expanded = sidebarExpanded,
+                    onClick = { selectTab(AppScreenTab.LiveTv) },
+                ) { color ->
+                    Icon(
+                        imageVector = Icons.Filled.LiveTv,
+                        contentDescription = stringResource(Res.string.compose_nav_live_tv),
+                        modifier = Modifier.size(DesktopSidebarIconSize),
+                        tint = color,
+                    )
+                }
+                DesktopSidebarItem(
+                    id = "sidebar_sports",
+                    label = stringResource(Res.string.compose_nav_sports),
+                    selected = selectedTab == AppScreenTab.Sports,
+                    expanded = sidebarExpanded,
+                    onClick = { selectTab(AppScreenTab.Sports) },
+                ) { color ->
+                    Icon(
+                        imageVector = Icons.Filled.SportsSoccer,
+                        contentDescription = stringResource(Res.string.compose_nav_sports),
                         modifier = Modifier.size(DesktopSidebarIconSize),
                         tint = color,
                     )

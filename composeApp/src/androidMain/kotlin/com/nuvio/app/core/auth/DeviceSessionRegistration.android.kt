@@ -16,5 +16,6 @@ internal actual fun currentDeviceClientMetadata(): DeviceClientMetadata {
         clientName = "Nuvio Mobile",
         deviceName = deviceName,
         platform = "Android $osVersion",
+        deviceType = "mobile",
     )
 }

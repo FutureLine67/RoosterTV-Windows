@@ -70,10 +70,12 @@ object DeviceLinkAuthRepository {
             val configuration = ServerConfigurationRepository.active.value
             val nonce = Uuid.random().toString()
             try {
+                val metadata = currentDeviceClientMetadata()
                 val session = startSession(
                     configuration = configuration,
                     nonce = nonce,
-                    deviceName = currentDeviceClientMetadata().deviceName,
+                    deviceName = metadata.deviceName,
+                    deviceType = metadata.deviceType,
                 )
                 _state.value = DeviceLinkAuthState.Waiting(
                     code = formatDeviceLinkCode(session.userCode),
@@ -102,12 +104,13 @@ object DeviceLinkAuthRepository {
         configuration: ServerConfiguration,
         nonce: String,
         deviceName: String,
+        deviceType: String,
     ): DeviceLinkStartResponse {
         val params = buildJsonObject {
             put("p_device_nonce", nonce)
             put("p_redirect_base_url", configuration.deviceLinkUrl())
             put("p_device_name", deviceName)
-            put("p_device_type", "mobile")
+            put("p_device_type", deviceType)
         }
         return SupabaseProvider.client.postgrest
             .rpc("start_device_login_session", params)

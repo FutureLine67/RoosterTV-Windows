@@ -14,5 +14,6 @@ internal actual fun currentDeviceClientMetadata(): DeviceClientMetadata {
         clientName = "Nuvio Mobile",
         deviceName = deviceName,
         platform = platform,
+        deviceType = "mobile",
     )
 }
